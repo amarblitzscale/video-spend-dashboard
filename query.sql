@@ -1,4 +1,6 @@
--- Golive cohort x week-since-golive (W0-W10) x seller class: Meta spend and ad-attributed GMV on video vs other creatives
+-- Golive cohort x week-since-golive (W0-W10) x seller class: Meta spend and true GMV on video vs other creatives
+-- GMV and orders are TRUE seller GMV / orders (gc_view_3.true_gmv, total_orders), shared out over each seller-week's
+-- ads by their UTM-attributed GMV / orders (spend where there is none). See the base CTE.
 -- Database: 3 (BigQuery). Same logic as card 17607, with these changes:
 --   1. rows are split by seller_class (outlier / normal), so the dashboard can switch outliers on and off
 --   2. additive sums (spend, GMV, impressions, clicks, orders) are returned for video and other creatives, so
@@ -118,11 +120,42 @@ orders AS (
   GROUP BY 1, 2, 3
 ),
 
-base AS (
+-- UTM-attributed GMV and orders per ad-week (orders whose utm_content is the ad ID)
+base_attr AS (
   SELECT s.*, IFNULL(o.gmv, 0) AS gmv, IFNULL(o.ord, 0) AS ord
   FROM spend s
   LEFT JOIN orders o
     ON o.ad_id = s.ad_id AND o.wk = s.wk AND o.golive_week = s.golive_week
+),
+
+-- True GMV and orders per seller-week, from the seller P&L (gc_view_3.true_gmv, total_orders)
+true_week AS (
+  SELECT c.golive_week, v.seller_id,
+         DATE_DIFF(DATE_TRUNC(DATE(v.start_date), ISOWEEK), c.w0_mon, WEEK) AS wk,
+         SUM(IFNULL(v.true_gmv, 0)) AS true_gmv, SUM(IFNULL(v.total_orders, 0)) AS true_ord
+  FROM `blitzscale-prod-project.nushop.gc_view_3` v
+  JOIN cohort c ON v.seller_id = c.seller_id
+  WHERE DATE(v.start_date) BETWEEN c.w0_mon AND DATE_ADD(c.w0_mon, INTERVAL 76 DAY)
+  GROUP BY 1, 2, 3
+),
+
+seller_week AS (
+  SELECT golive_week, seller_id, wk, SUM(spend) AS sw_spend, SUM(gmv) AS sw_gmv, SUM(ord) AS sw_ord
+  FROM base_attr
+  GROUP BY 1, 2, 3
+),
+
+-- True GMV / orders shared out over the seller's ads that week, in proportion to each ad's attributed GMV / orders;
+-- when the seller has no attributed GMV (or orders) that week, in proportion to spend. All GMV and order numbers
+-- below (S/GMV, CVR, AOV and the outlier rule) use these true values. True GMV in weeks with no purchase-campaign
+-- Meta spend has no ad to go to and is not counted.
+base AS (
+  SELECT b.golive_week, b.wk, b.seller_id, b.ad_id, b.creative, b.spend, b.imp, b.clk,
+         IFNULL(t.true_gmv, 0) * IFNULL(IF(w.sw_gmv > 0, b.gmv / w.sw_gmv, SAFE_DIVIDE(b.spend, w.sw_spend)), 0) AS gmv,
+         IFNULL(t.true_ord, 0) * IFNULL(IF(w.sw_ord > 0, b.ord / w.sw_ord, SAFE_DIVIDE(b.spend, w.sw_spend)), 0) AS ord
+  FROM base_attr b
+  JOIN seller_week w USING (golive_week, seller_id, wk)
+  LEFT JOIN true_week t USING (golive_week, seller_id, wk)
 ),
 
 seller_w0 AS (
@@ -163,19 +196,19 @@ SELECT
   SUM(IF(b.creative != 'video', b.imp, 0))                                 AS other_imp,
   SUM(IF(b.creative = 'video', b.clk, 0))                                  AS video_clk,
   SUM(IF(b.creative != 'video', b.clk, 0))                                 AS other_clk,
-  SUM(IF(b.creative = 'video', b.ord, 0))                                  AS video_orders,
-  SUM(IF(b.creative != 'video', b.ord, 0))                                 AS other_orders,
+  ROUND(SUM(IF(b.creative = 'video', b.ord, 0)), 2)                        AS video_orders,
+  ROUND(SUM(IF(b.creative != 'video', b.ord, 0)), 2)                       AS other_orders,
   -- non-video split by creative type (banner + catalogue = the other_* columns above)
   ROUND(SUM(IF(b.creative = 'banner', b.spend, 0)))                        AS banner_spend,
   ROUND(SUM(IF(b.creative = 'banner', b.gmv, 0)))                          AS banner_gmv,
   SUM(IF(b.creative = 'banner', b.imp, 0))                                 AS banner_imp,
   SUM(IF(b.creative = 'banner', b.clk, 0))                                 AS banner_clk,
-  SUM(IF(b.creative = 'banner', b.ord, 0))                                 AS banner_orders,
+  ROUND(SUM(IF(b.creative = 'banner', b.ord, 0)), 2)                       AS banner_orders,
   ROUND(SUM(IF(b.creative = 'catalogue', b.spend, 0)))                     AS catalogue_spend,
   ROUND(SUM(IF(b.creative = 'catalogue', b.gmv, 0)))                       AS catalogue_gmv,
   SUM(IF(b.creative = 'catalogue', b.imp, 0))                              AS catalogue_imp,
   SUM(IF(b.creative = 'catalogue', b.clk, 0))                              AS catalogue_clk,
-  SUM(IF(b.creative = 'catalogue', b.ord, 0))                              AS catalogue_orders,
+  ROUND(SUM(IF(b.creative = 'catalogue', b.ord, 0)), 2)                    AS catalogue_orders,
   ANY_VALUE(DATE_ADD(c.w0_mon, INTERVAL b.wk * 7 + 6 DAY)) >= CURRENT_DATE('Asia/Kolkata') AS partial_week
 FROM base b
 JOIN seller_cls sc USING (golive_week, seller_id)
