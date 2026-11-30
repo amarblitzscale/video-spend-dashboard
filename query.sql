@@ -4,7 +4,7 @@
 --   GMV:    GMV matched to an ad (utm_content = ad ID) stays with that ad; the rest of the true GMV (true minus matched,
 --           never below zero) is split over the seller's ads that week by each ad's Meta spend
 --   orders: the same as GMV, using total_orders and matched orders
--- See the base CTE.
+-- See the base CTE. Clicks are link clicks (Meta's link_click action from the actions field), not "Clicks (all)".
 -- Database: 3 (BigQuery). Same logic as card 17607, with these changes:
 --   1. rows are split by seller_class (outlier / normal), so the dashboard can switch outliers on and off
 --   2. additive sums (spend, GMV, impressions, clicks, orders) are returned for video and other creatives, so
@@ -80,7 +80,9 @@ seller_category AS (
 ads AS (
   SELECT c.golive_week, a.seller_id, a.ad_id,
          DATE_DIFF(DATE_TRUNC(DATE(a.date_start), ISOWEEK), c.w0_mon, WEEK) AS wk,
-         a.spend, a.impressions, a.clicks,
+         a.spend, a.impressions,
+         -- link clicks (Meta's link_click action), not "Clicks (all)": used for CTR and CVR
+         IFNULL(SAFE_CAST(REGEXP_EXTRACT(a.actions, r"""['"]action_type['"]:\s*['"]link_click['"],\s*['"]value['"]:\s*['"]?(\d+)""") AS INT64), 0) AS clicks,
          IFNULL(a.is_catalog_ad, FALSE)                                    AS is_cat,
          (a.video_id IS NOT NULL OR a.object_type = 'VIDEO')               AS is_vid,
          (a.image_hash IS NOT NULL OR a.image_url IS NOT NULL
