@@ -1,6 +1,10 @@
--- Golive cohort x week-since-golive (W0-W10) x seller class: Meta spend and true GMV on video vs other creatives
--- GMV and orders are TRUE seller GMV / orders (gc_view_3.true_gmv, total_orders), shared out over each seller-week's
--- ads by their UTM-attributed GMV / orders (spend where there is none). See the base CTE.
+-- Golive cohort x week-since-golive (W0-W10) x seller class: true spend and true GMV on video vs other creatives
+-- Spend, GMV and orders are TRUE seller numbers from the P&L (gc_view_3.marketing_spend, true_gmv, total_orders):
+--   spend:  the seller-week's marketing spend, split over its ads by each ad's Meta spend
+--   GMV:    GMV matched to an ad (utm_content = ad ID) stays with that ad; the rest of the true GMV (true minus matched,
+--           never below zero) is split over the seller's ads that week by each ad's Meta spend
+--   orders: the same as GMV, using total_orders and matched orders
+-- See the base CTE.
 -- Database: 3 (BigQuery). Same logic as card 17607, with these changes:
 --   1. rows are split by seller_class (outlier / normal), so the dashboard can switch outliers on and off
 --   2. additive sums (spend, GMV, impressions, clicks, orders) are returned for video and other creatives, so
@@ -132,7 +136,8 @@ base_attr AS (
 true_week AS (
   SELECT c.golive_week, v.seller_id,
          DATE_DIFF(DATE_TRUNC(DATE(v.start_date), ISOWEEK), c.w0_mon, WEEK) AS wk,
-         SUM(IFNULL(v.true_gmv, 0)) AS true_gmv, SUM(IFNULL(v.total_orders, 0)) AS true_ord
+         SUM(IFNULL(v.true_gmv, 0)) AS true_gmv, SUM(IFNULL(v.total_orders, 0)) AS true_ord,
+         SUM(v.marketing_spend) AS true_spend
   FROM `blitzscale-prod-project.nushop.gc_view_3` v
   JOIN cohort c ON v.seller_id = c.seller_id
   WHERE DATE(v.start_date) BETWEEN c.w0_mon AND DATE_ADD(c.w0_mon, INTERVAL 76 DAY)
@@ -145,14 +150,16 @@ seller_week AS (
   GROUP BY 1, 2, 3
 ),
 
--- True GMV / orders shared out over the seller's ads that week, in proportion to each ad's attributed GMV / orders;
--- when the seller has no attributed GMV (or orders) that week, in proportion to spend. All GMV and order numbers
--- below (S/GMV, CVR, AOV and the outlier rule) use these true values. True GMV in weeks with no purchase-campaign
--- Meta spend has no ad to go to and is not counted.
+-- True numbers per ad. sp_share = the ad's share of the seller's Meta spend that week.
+--   spend = seller-week marketing spend x sp_share (Meta spend when the P&L has no marketing spend for that week)
+--   gmv   = matched GMV + max(true GMV - matched GMV, 0) x sp_share   (orders the same way)
+-- All spend, GMV and order numbers below (S/GMV, CPM, CVR, AOV and the outlier rule) use these values. True GMV in
+-- weeks with no purchase-campaign Meta spend has no ad to go to and is not counted.
 base AS (
-  SELECT b.golive_week, b.wk, b.seller_id, b.ad_id, b.creative, b.spend, b.imp, b.clk,
-         IFNULL(t.true_gmv, 0) * IFNULL(IF(w.sw_gmv > 0, b.gmv / w.sw_gmv, SAFE_DIVIDE(b.spend, w.sw_spend)), 0) AS gmv,
-         IFNULL(t.true_ord, 0) * IFNULL(IF(w.sw_ord > 0, b.ord / w.sw_ord, SAFE_DIVIDE(b.spend, w.sw_spend)), 0) AS ord
+  SELECT b.golive_week, b.wk, b.seller_id, b.ad_id, b.creative, b.imp, b.clk,
+         IF(IFNULL(t.true_spend, 0) > 0, t.true_spend * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0), b.spend) AS spend,
+         b.gmv + GREATEST(IFNULL(t.true_gmv, 0) - w.sw_gmv, 0) * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0) AS gmv,
+         b.ord + GREATEST(IFNULL(t.true_ord, 0) - w.sw_ord, 0) * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0) AS ord
   FROM base_attr b
   JOIN seller_week w USING (golive_week, seller_id, wk)
   LEFT JOIN true_week t USING (golive_week, seller_id, wk)
