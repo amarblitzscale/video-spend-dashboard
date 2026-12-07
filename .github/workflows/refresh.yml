@@ -3,6 +3,7 @@ name: Refresh dashboard
 on:
   schedule:
     - cron: '30 1 * * *'   # daily, 01:30 UTC (07:00 IST)
+    - cron: '30 12 * * *'  # backup run, 12:30 UTC (18:00 IST), in case the morning run fails or is delayed
   workflow_dispatch:
   push:
     branches: [main]
@@ -21,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment2.outputs.page_url || steps.deployment3.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,5 +35,19 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+      # GitHub sometimes can't find the just-uploaded page yet ("No artifacts named github-pages"),
+      # so the deploy is tried up to three times, waiting 30 s and then 90 s in between.
       - id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: deployment2
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deployment.outcome == 'failure' && steps.deployment2.outcome == 'failure'
+        run: sleep 90
+      - id: deployment3
+        if: steps.deployment.outcome == 'failure' && steps.deployment2.outcome == 'failure'
         uses: actions/deploy-pages@v4
