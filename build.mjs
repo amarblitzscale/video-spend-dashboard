@@ -22,11 +22,15 @@ for (const k of need) if (!(k in d[0])) throw new Error(`Column missing from que
 // columns yet, the page hides the creative-type toggle and shows all non-video as before.
 const TYPES = ['banner', 'catalogue'], PARTS = ['spend', 'gmv', 'imp', 'clk', 'orders'];
 const hasTypes = TYPES.every(t => PARTS.every(p => `${t}_${p}` in d[0]));
-if (!hasTypes) console.warn('Creative-type columns not found: the non-video toggle will be hidden.');
+if (!hasTypes) console.warn('Creative-type columns not found: banner and catalogue lines will be hidden.');
+const hasVideoEng = ['video_views_3s', 'video_thruplays'].every(k => k in d[0]);
+if (!hasVideoEng) console.warn('Video engagement columns not found: the video engagement charts will be hidden.');
 const rows = d.map(r => [r.golive_week, +String(r.week_since_golive).slice(1), r.seller_class, r.golives, r.sellers_spending,
   r.sellers_on_video, r.total_spend, r.video_spend, r.other_spend, r.video_gmv, r.other_gmv, r.video_imp, r.other_imp, r.video_clk, r.other_clk,
   r.video_orders, r.other_orders, r.partial_week ? 1 : 0, r.category,
-  ...(hasTypes ? TYPES.flatMap(t => PARTS.map(p => r[`${t}_${p}`] || 0)) : [])]);
+  ...(hasTypes ? TYPES.flatMap(t => PARTS.map(p => r[`${t}_${p}`] || 0)) : []),
+  // video engagement (3-sec views, ThruPlays): only appended when the creative-type columns are there too
+  ...(hasTypes && hasVideoEng ? [r.video_views_3s || 0, r.video_thruplays || 0] : [])]);
 
 // Daily question (day x cohort x class x hit1). Optional: without a URL the daily chart shows "not connected".
 const DAILY_URL = process.env.METABASE_DAILY_URL ||

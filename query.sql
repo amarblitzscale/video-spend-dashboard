@@ -4,6 +4,7 @@
 --   GMV:    GMV matched to an ad (utm_content = ad ID) stays with that ad; the rest of the true GMV (true minus matched,
 --           never below zero) is split over the seller's ads that week by each ad's Meta spend
 --   orders: the same as GMV, using total_orders and matched orders
+-- video_views_3s / video_thruplays (video ads only) feed the hook rate, ThruPlay rate, hold rate and clicks-per-ThruPlay charts.
 -- See the base CTE. Clicks are link clicks (Meta's link_click action from the actions field), not "Clicks (all)".
 -- Database: 3 (BigQuery). Same logic as card 17607, with these changes:
 --   1. rows are split by seller_class (outlier / normal), so the dashboard can switch outliers on and off
@@ -83,6 +84,9 @@ ads AS (
          a.spend, a.impressions,
          -- link clicks (Meta's link_click action), not "Clicks (all)": used for CTR and CVR
          IFNULL(SAFE_CAST(REGEXP_EXTRACT(a.actions, r"""['"]action_type['"]:\s*['"]link_click['"],\s*['"]value['"]:\s*['"]?(\d+)""") AS INT64), 0) AS clicks,
+         -- video engagement: 3-second video views (Meta's video_view action) and ThruPlays
+         IFNULL(SAFE_CAST(REGEXP_EXTRACT(a.actions, r"""['"]action_type['"]:\s*['"]video_view['"],\s*['"]value['"]:\s*['"]?(\d+)""") AS INT64), 0) AS v3,
+         IFNULL(SAFE_CAST(REGEXP_EXTRACT(a.video_thruplay_watched_actions, r"""['"]value['"]:\s*['"]?(\d+)""") AS INT64), 0) AS thru,
          IFNULL(a.is_catalog_ad, FALSE)                                    AS is_cat,
          (a.video_id IS NOT NULL OR a.object_type = 'VIDEO')               AS is_vid,
          (a.image_hash IS NOT NULL OR a.image_url IS NOT NULL
@@ -109,7 +113,7 @@ ad_type AS (
 
 spend AS (
   SELECT a.golive_week, a.wk, a.seller_id, a.ad_id, t.creative,
-         SUM(a.spend) AS spend, SUM(a.impressions) AS imp, SUM(a.clicks) AS clk
+         SUM(a.spend) AS spend, SUM(a.impressions) AS imp, SUM(a.clicks) AS clk, SUM(a.v3) AS v3, SUM(a.thru) AS thru
   FROM ads a
   JOIN ad_type t USING (ad_id)
   GROUP BY 1, 2, 3, 4, 5
@@ -158,7 +162,7 @@ seller_week AS (
 -- All spend, GMV and order numbers below (S/GMV, CPM, CVR, AOV and the outlier rule) use these values. True GMV in
 -- weeks with no purchase-campaign Meta spend has no ad to go to and is not counted.
 base AS (
-  SELECT b.golive_week, b.wk, b.seller_id, b.ad_id, b.creative, b.imp, b.clk,
+  SELECT b.golive_week, b.wk, b.seller_id, b.ad_id, b.creative, b.imp, b.clk, b.v3, b.thru,
          IF(IFNULL(t.true_spend, 0) > 0, t.true_spend * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0), b.spend) AS spend,
          b.gmv + GREATEST(IFNULL(t.true_gmv, 0) - w.sw_gmv, 0) * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0) AS gmv,
          b.ord + GREATEST(IFNULL(t.true_ord, 0) - w.sw_ord, 0) * IFNULL(SAFE_DIVIDE(b.spend, w.sw_spend), 0) AS ord
@@ -218,6 +222,8 @@ SELECT
   SUM(IF(b.creative = 'catalogue', b.imp, 0))                              AS catalogue_imp,
   SUM(IF(b.creative = 'catalogue', b.clk, 0))                              AS catalogue_clk,
   ROUND(SUM(IF(b.creative = 'catalogue', b.ord, 0)), 2)                    AS catalogue_orders,
+  SUM(IF(b.creative = 'video', b.v3, 0))                                   AS video_views_3s,     -- hook rate = 3-sec views / impressions
+  SUM(IF(b.creative = 'video', b.thru, 0))                                 AS video_thruplays,    -- ThruPlay rate, hold rate, clicks per ThruPlay
   ANY_VALUE(DATE_ADD(c.w0_mon, INTERVAL b.wk * 7 + 6 DAY)) >= CURRENT_DATE('Asia/Kolkata') AS partial_week
 FROM base b
 JOIN seller_cls sc USING (golive_week, seller_id)
