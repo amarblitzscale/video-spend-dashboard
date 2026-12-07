@@ -48,7 +48,10 @@ const HEAD = '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\
 const html = HEAD + readFileSync('template.html', 'utf8')
   .replace('__ROWS__', JSON.stringify(rows))
   .replace('__DAILY__', JSON.stringify(daily))
-  .replace('__GOOGLE_CLIENT_ID__', clientId);
+  .replace('__GOOGLE_CLIENT_ID__', clientId)
+  // When the data was pulled from Metabase, in IST, shown in the page header.
+  .replace('__REFRESHED__', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short',
+    year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }) + ' IST');
 mkdirSync('dist', { recursive: true });
 writeFileSync('dist/index.html', html);
 console.log(`Built dist/index.html from ${rows.length} rows`);
